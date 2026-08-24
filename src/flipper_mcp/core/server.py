@@ -5,9 +5,15 @@ import os
 import sys
 from typing import Any, Sequence
 
-from mcp.server import Server
+from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from mcp.types import (
+    Tool,
+    TextContent,
+    CallToolRequestParams,
+    CallToolResult,
+    ListToolsResult,
+)
 
 from .registry import ModuleRegistry
 from .flipper_client import FlipperClient
@@ -36,12 +42,11 @@ class FlipperMCPServer:
             config: Server configuration dict
         """
         self.config = config
-        self.app = Server("flipper-zero-mcp")
         self.flipper: FlipperClient | None = None
         self.registry: ModuleRegistry | None = None
         self.stub_mode = False  # Whether running in stub mode (no real hardware)
-        
-        # Register MCP handlers
+
+        # Register MCP handlers (constructs self.app)
         self._register_handlers()
     
     def _register_handlers(self) -> None:
@@ -84,15 +89,13 @@ class FlipperMCPServer:
             except Exception:
                 return False
         
-        @self.app.list_tools()
-        async def list_tools() -> list[Tool]:
+        async def list_tools(ctx: ServerRequestContext, params: Any = None) -> ListToolsResult:
             """Return all tools from all modules."""
             if not self.registry:
-                return []
-            return self.registry.get_all_tools()
-        
-        @self.app.call_tool()
-        async def call_tool(name: str, arguments: Any) -> Sequence[TextContent]:
+                return ListToolsResult(tools=[])
+            return ListToolsResult(tools=self.registry.get_all_tools())
+
+        async def _route_tool_call(name: str, arguments: Any) -> Sequence[TextContent]:
             """Route tool calls to appropriate module."""
             if name not in always_allowed_tools:
                 if not self.flipper or not self.flipper.connected:
@@ -168,7 +171,18 @@ class FlipperMCPServer:
                     )]
 
             return result
-    
+
+        async def call_tool(ctx: ServerRequestContext, params: CallToolRequestParams) -> CallToolResult:
+            """MCP call_tool handler: delegate to routing logic and wrap the result."""
+            content = await _route_tool_call(params.name, params.arguments)
+            return CallToolResult(content=list(content))
+
+        self.app = Server(
+            "flipper-zero-mcp",
+            on_list_tools=list_tools,
+            on_call_tool=call_tool,
+        )
+
     async def initialize(self) -> None:
         """
         Initialize server and load modules.
